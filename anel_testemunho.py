@@ -927,6 +927,7 @@ def _(anel, bfs, k_inducao, mo):
     """),
         mo.md("\n\n---\n\n".join(_tracos))
     ])
+    return (formatar_estado,)
 
 
 @app.cell(hide_code=True)
@@ -1379,9 +1380,10 @@ def _(z3):
 
 
 @app.cell
-def _(And, CFA, instanciar, z3):
+def _(And, CFA, Not, instanciar, z3):
     # Código gerado pela LLM (ChatGPT).
-    # Tradução do SFOTS proposicional para o CFA em LIA.
+    # Tradução simplificada do SFOTS proposicional para LIA.
+    # Integração da versão C selecionada experimentalmente.
 
     def para_cfa(S):
         nomes = [str(v) for v in S["X"]]
@@ -1404,6 +1406,27 @@ def _(And, CFA, instanciar, z3):
         )
 
         E = instanciar(S["E"], S["X"], B)
+
+        # Simplificação das equivalências booleanas.
+        substituicoes = []
+
+        for v, vp in zip(X, Xp):
+            substituicoes.extend([
+                ((vp == 1) == (v == 1), vp == v),
+                ((v == 1) == (vp == 1), v == vp)
+            ])
+
+        T = z3.substitute(T, *substituicoes)
+
+        # Simplificação das expressões booleanas falsas.
+        substituicoes = [
+            (Not(v == 1), v == 0)
+            for v in X + Xp
+        ]
+
+        I = z3.substitute(I, *substituicoes)
+        T = z3.substitute(T, *substituicoes)
+        E = z3.substitute(E, *substituicoes)
 
         ramos = {
             ("system", "do"): And(I, Dp),
@@ -2112,6 +2135,661 @@ def _(anel, bfs, itp_mc, mo):
             "\n\n---\n\n".join(_invariantes)
             or "Não foram obtidos invariantes."
         )
+    ])
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ### 3.7. Discussão dos resultados dos interpolantes e invariantes
+
+    | N | Resultado | Tempo (s) | Par (n,m) | Iterações | Iterações do majorante |
+    |---:|---|---:|---|---:|---:|
+    | 2 | safe | 0,7559 | (0,1) | 2 | 7 |
+    | 3 | safe | 4,4478 | (0,1) | 2 | 9 |
+
+    O algoritmo demonstrou a segurança do protocolo para ambas as
+    instâncias, terminando no par (0,1).
+
+    A estratégia «só m» permitiu obter invariantes válidos sem necessidade
+    de complementar os certificados. Ambos passaram nas três condições
+    de e_invariante.
+
+    A enumeração das valorações booleanas permitiu ainda confirmar que
+    os invariantes obtidos representam exatamente os conjuntos de estados
+    acessíveis para estas duas instâncias. Esta igualdade não é uma
+    exigência da verificação de segurança, sendo suficiente obter uma
+    sobre-aproximação indutiva que exclua os estados de erro.
+
+    Os tempos observados foram inferiores aos do PDR. Contudo, uma
+    comparação sistemática, com critérios de medição uniformes e
+    instâncias de dimensão crescente, será realizada na quinta alínea.
+
+    Concluímos que ambos os algoritmos demonstraram a segurança do
+    protocolo original para N=2 e N=3, em concordância com a BFS.
+
+    *Discussão elaborada com auxílio da LLM (ChatGPT), a partir dos
+    resultados experimentais obtidos pelo grupo.*
+    """)
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ## 4. Análise da variante com regeneração do testemunho
+
+    ### 4.1. Verificação de insegurança
+
+    Consideramos agora a variante que acrescenta a regra regenerar:
+
+    $$
+    w_i\land\neg t_i\land t'_i
+    \land\operatorname{Pres}(\{t_i\})
+    $$
+
+    Esta regra permite que um processo à espera e sem testemunho
+    gere um novo testemunho, mesmo quando outro processo já possui um.
+
+    Consequentemente, deixa de estar garantida a unicidade do testemunho,
+    podendo dois processos entrar simultaneamente na secção crítica.
+
+    Pretendemos verificar se o PDR e o algoritmo de interpolantes
+    e invariantes detetam esta insegurança.
+
+    Reutilizamos as implementações anteriores, construindo o SFOTS
+    através de anel(N, regenera=True), sem alterar os algoritmos.
+    """)
+
+
+@app.cell
+def _(anel, bfs, executar_pdr, itp_mc, mo):
+    # Código gerado pela LLM (ChatGPT).
+
+    resultados_regeneracao = {}
+    _linhas = []
+
+    for _N in (2, 3):
+        _S = anel(_N, regenera=True)
+
+        _limite = 300 if _N == 2 else 600
+
+        _pdr = executar_pdr(_S, max_passos=_limite)
+        _itp = itp_mc(_S)
+
+        resultados_regeneracao[_N] = {
+            "pdr": _pdr,
+            "itp": _itp
+        }
+
+        _seguro_bfs = not bfs(_N, regenera=True)["erros"]
+
+        for _algoritmo, _r, _seguro, _inseguro in (
+            ("PDR", _pdr, "sat", "unsat"),
+            ("Interpolantes", _itp, "safe", "unsafe")
+        ):
+            _concorda = None
+
+            if _r["resultado"] in (_seguro, _inseguro):
+                _concorda = (
+                    (_r["resultado"] == _seguro) == _seguro_bfs
+                )
+
+                assert _concorda, f"Discordância com a BFS: {_algoritmo}, N={_N}"
+
+            _linhas.append({
+                "N": _N,
+                "Algoritmo": _algoritmo,
+                "Resultado": _r["resultado"],
+                "Tempo (s)": round(_r["tempo"], 4),
+                "Frames / Iterações": (
+                    _r["frames"] if _algoritmo == "PDR"
+                    else _r["iteracoes"]
+                ),
+                "Obrigações / Majorante": (
+                    _r["obrigacoes"] if _algoritmo == "PDR"
+                    else _r["iteracoes_maj"]
+                ),
+                "(n,m)": (
+                    "—" if _algoritmo == "PDR"
+                    else f"({_r['n']},{_r['m']})"
+                ),
+                "Concordância BFS": _concorda
+            })
+
+    mo.vstack([
+        mo.md("### Resultados com regeneração"),
+        mo.ui.table(_linhas, selection=None)
+    ])
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ### 4.2. Bounded Model Checking (BMC)
+
+    Para obter um contraexemplo concreto à propriedade de segurança,
+    procuramos um traço de comprimento k que começa num estado inicial
+    e termina num estado de erro.
+
+    A fórmula correspondente é:
+
+    $$
+    Q_k=I(X_0)\land
+    \bigwedge_{i=0}^{k-1}T(X_i,X_{i+1})
+    \land E(X_k)
+    $$
+
+    Se $Q_k$ for satisfazível, o modelo devolvido pelo Z3 permite
+    extrair a sequência de estados do contraexemplo.
+
+    Para garantir um comprimento mínimo, testamos os valores
+    $k=0,1,\ldots,K$ por ordem crescente, terminando na primeira
+    consulta satisfazível.
+
+    Se todas as consultas forem insatisfazíveis, não existe um
+    traço de erro com comprimento inferior ou igual a K.
+
+    A sequência obtida é validada independentemente através das
+    regras operacionais do protocolo. A BFS permite confirmar
+    o seu comprimento mínimo.
+
+    *Implementação desenvolvida com auxílio da LLM (ChatGPT),
+    seguindo a metodologia de verificação em traços limitados.*
+    """)
+
+
+@app.cell
+def _(clone, instanciar, z3):
+    # Código gerado pela LLM (ChatGPT).
+
+    def bmc(S, K):
+        """Devolve o traço de erro mais curto até K transições."""
+
+        if K < 0:
+            raise ValueError("K deve ser não negativo.")
+
+        X = [clone(S, f"BMC{i}") for i in range(K + 1)]
+
+        solver = z3.Solver()
+
+        solver.add(
+            instanciar(S["I"], S["X"], X[0])
+        )
+
+        for k in range(K + 1):
+
+            solver.push()
+
+            solver.add(
+                instanciar(S["E"], S["X"], X[k])
+            )
+
+            resultado = solver.check()
+
+            if resultado == z3.sat:
+                modelo = solver.model()
+
+                return [
+                    tuple(
+                        z3.is_true(
+                            modelo.eval(v, model_completion=True)
+                        )
+                        for v in x
+                    )
+                    for x in X[:k + 1]
+                ]
+
+            if resultado == z3.unknown:
+                raise RuntimeError(solver.reason_unknown())
+
+            solver.pop()
+
+            if k < K:
+                solver.add(
+                    instanciar(
+                        S["T"],
+                        S["X"] + S["Xp"],
+                        X[k] + X[k + 1]
+                    )
+                )
+
+        return None
+
+    return (bmc,)
+
+
+@app.cell
+def _(
+    anel,
+    bfs,
+    bmc,
+    erro_estado,
+    estado_inicial,
+    formatar_estado,
+    mo,
+    sucessores,
+):
+    # Código gerado pela LLM (ChatGPT).
+
+    tracos_bmc = {}
+    _saida = []
+
+    for _N in (2, 3):
+        _S = anel(_N, regenera=True)
+        _traco = bmc(_S, 10)
+
+        assert _traco is not None, "Não foi encontrado um traço de erro."
+
+        # Validação do estado inicial e do estado final
+        assert _traco[0] == estado_inicial(_N)
+        assert erro_estado(_traco[-1], _N)
+
+        _linhas = [{
+            "Passo": 0,
+            "Regra": "Inicialização",
+            "Processo": "—",
+            "Estado": formatar_estado(_traco[0], _N)
+        }]
+
+        # Validação operacional e identificação das regras
+        for _i, (_atual, _seguinte) in enumerate(
+            zip(_traco, _traco[1:]), start=1
+        ):
+            _regras = [
+                (_regra, _processo)
+                for _regra, _processo, _estado
+                in sucessores(_atual, _N, regenera=True)
+                if _estado == _seguinte
+            ]
+
+            assert _regras, f"Transição inválida no passo {_i}"
+
+            _regra, _processo = _regras[0]
+
+            _linhas.append({
+                "Passo": _i,
+                "Regra": _regra,
+                "Processo": str(_processo),
+                "Estado": formatar_estado(_seguinte, _N)
+            })
+
+        # Confirmação do comprimento mínimo através da BFS
+        _comprimento = len(_traco) - 1
+
+        assert _comprimento == bfs(
+            _N, regenera=True
+        )["distancia_erro"]
+
+        tracos_bmc[_N] = _traco
+
+        _saida.extend([
+            mo.md(f"#### Traço de erro para N={_N}"),
+            mo.ui.table(_linhas, selection=None),
+            mo.md(
+                f"**Comprimento mínimo:** {_comprimento} transições.\n\n"
+                "**Validação operacional:** OK.\n\n"
+                "**Comprimento mínimo confirmado pela BFS:** OK."
+            )
+        ])
+
+    mo.vstack([
+        mo.md("""
+    ### 4.3. Contraexemplos obtidos por BMC
+
+    Cada processo é representado pelo triplo (w,c,t).
+    Os processos encontram-se ordenados pelo respetivo índice.
+    """),
+        *_saida
+    ])
+
+
+@app.cell
+def _(anel, bmc, mo):
+    # Código gerado pela LLM (ChatGPT).
+
+    for _N in (2, 3):
+        # Protocolo original: nenhum erro até 10 transições.
+        assert bmc(anel(_N), 10) is None
+
+        # Variante insegura: nenhum erro antes de 5 transições.
+        assert bmc(anel(_N, regenera=True), 4) is None
+
+    mo.md("**Testes adicionais do BMC: OK**")
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ### 4.4. Discussão dos resultados
+
+    | N | Algoritmo | Resultado | Tempo (s) | Frames / Iterações | Obrigações / Majorante |
+    |---:|---|---|---:|---:|---:|
+    | 2 | PDR | unsat | 9,0008 | 7 | 78 |
+    | 2 | Interpolantes | unsafe | 1,4525 | 6 | 12 |
+    | 3 | PDR | unsat | 115,1916 | 7 | 372 |
+    | 3 | Interpolantes | unsafe | 2,3631 | 6 | 12 |
+
+    Ambos os algoritmos detetaram a insegurança da variante com
+    regeneração, em concordância com a exploração exaustiva por BFS.
+
+    O algoritmo de interpolantes terminou no par (0,5) para ambas
+    as instâncias, identificando a existência de um traço de erro
+    com cinco transições.
+
+    O BMC encontrou igualmente um contraexemplo de comprimento
+    cinco para N=2 e N=3. A validade dos traços foi confirmada
+    através das regras operacionais e a sua minimalidade pela BFS.
+
+    A regeneração permite criar um testemunho adicional enquanto
+    outro processo possui o testemunho original. Assim, dois
+    processos podem satisfazer a guarda da regra entrar e permanecer
+    simultaneamente na secção crítica.
+
+    Os resultados confirmam que a regra de regeneração compromete
+    a propriedade de exclusão mútua.
+
+    *Discussão elaborada com auxílio da LLM (ChatGPT), a partir dos
+    resultados experimentais obtidos pelo grupo.*
+    """)
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ## 5. Comparação experimental
+
+    ### 5.1. Simplificação da tradução para LIA
+
+    Os tempos obtidos nas alíneas anteriores motivaram uma avaliação
+    da representação inteira utilizada pelo PDR.
+
+    Foram consideradas três versões:
+
+    - **A:** tradução original por substituição direta.
+    - **B:** substituição das equivalências booleanas entre variáveis
+      traduzidas por igualdades inteiras.
+    - **C:** versão B, acrescentando a simplificação das expressões
+      correspondentes ao valor booleano falso.
+
+    No domínio inteiro $\{0,1\}$, verificam-se as equivalências:
+
+    $$
+    (\widehat v'=1)\leftrightarrow(\widehat v=1)
+    \equiv\widehat v'=\widehat v
+    $$
+
+    $$
+    \neg(\widehat v=1)\equiv\widehat v=0
+    $$
+
+    A equivalência lógica dos três ramos do CFA foi confirmada
+    para N=2 e N=3, com e sem regeneração.
+
+    #### Resultados da experiência
+
+    Para N=3, sem regeneração, realizámos uma execução por versão,
+    com generalização e MBP ativadas, um limite de 10 frames
+    e 600 obrigações.
+
+    O tempo inclui a tradução, a execução do PDR, a extração
+    e a validação do invariante.
+
+    | Versão | Resultado | Tempo (s) | Frames | Obrigações |
+    |---|---|---:|---:|---:|
+    | A | sat | 92,0863 | 7 | 303 |
+    | B | sat | 47,3805 | 8 | 168 |
+    | C | sat | 45,1911 | 8 | 162 |
+
+    Todos os invariantes obtidos passaram nas verificações
+    e_modelo e e_invariante.
+
+    A versão C apresentou uma redução de aproximadamente 50,9%
+    do tempo e 46,5% do número de obrigações relativamente à versão A.
+
+    Adotámos a versão C pela simplicidade da representação e pelos
+    resultados observados. Contudo, uma única execução por versão
+    não permite estabelecer conclusões gerais de desempenho.
+
+    As simplificações foram integradas diretamente em para_cfa,
+    mantendo o algoritmo original do PDR inalterado.
+
+    Os resultados das terceira e quarta alíneas constituem registos
+    históricos obtidos antes desta alteração. As experiências
+    seguintes utilizam a tradução simplificada.
+
+    *Implementação e análise desenvolvidas com auxílio da LLM
+    (ChatGPT), a partir dos resultados obtidos pelo grupo.*
+    """)
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ### 5.2. Verificação através do Spacer
+
+    Utilizamos a função spacer disponibilizada pelo docente em
+    [pdr_lia.py](https://github.com/jmvalenca/LC/blob/main/cap4/pdr_lia.py).
+
+    Ao contrário do algoritmo de interpolantes e invariantes,
+    que utiliza o Spacer apenas para calcular interpolantes,
+    neste método entregamos ao solver o sistema completo de CHCs.
+
+    Para cada local do CFA, consideramos um predicado desconhecido
+    $P_\ell$.
+
+    As cláusulas correspondentes são:
+
+    $$
+    \forall X\cdot\top\Rightarrow P_{\mathrm{system}}(X)
+    $$
+
+    $$
+    \forall X,X'\cdot
+    P_\ell(X)\land\tau_{\ell,\ell'}(X,X')
+    \Rightarrow P_{\ell'}(X')
+    $$
+
+    $$
+    \forall X\cdot P_{\mathrm{error}}(X)\Rightarrow\bot
+    $$
+
+    O Spacer procura uma interpretação dos predicados que satisfaça
+    simultaneamente estas cláusulas.
+
+    Se devolver sat, extraímos o invariante correspondente ao local
+    do, convertemo-lo para as variáveis booleanas originais
+    e validamo-lo através de e_modelo e e_invariante.
+
+    Utilizamos o mesmo CFA simplificado que será fornecido ao PDR.
+
+    A função original do docente foi adaptada apenas para permitir
+    a recolha das estatísticas disponibilizadas pelo solver,
+    com auxílio da LLM (ChatGPT).
+    """)
+
+
+@app.cell
+def _(z3):
+    # Código original do docente — cap4/pdr_lia.py.
+    # Adaptação pela LLM (ChatGPT): devolução opcional das
+    # estatísticas do solver. Algoritmo e CHCs inalterados.
+
+    def spacer(S, timeout_ms=10_000, devolver_estatisticas=False):
+        """O mesmo sistema de CHC's entregue ao Spacer."""
+
+        P = {
+            l: z3.Function(
+                "P_" + l,
+                *[z3.IntSort()] * len(S.X),
+                z3.BoolSort()
+            )
+            for l in S.locais
+        }
+
+        s = z3.SolverFor("HORN")
+        s.set("timeout", timeout_ms)
+
+        s.add(z3.ForAll(S.X, P[S.init](*S.X)))
+
+        for (a, b), tau in S.ramos.items():
+            s.add(z3.ForAll(
+                S.X + S.Xp,
+                z3.Implies(
+                    z3.And(P[a](*S.X), tau),
+                    P[b](*S.Xp)
+                )
+            ))
+
+        s.add(z3.ForAll(
+            S.X,
+            z3.Implies(P[S.error](*S.X), False)
+        ))
+
+        r = s.check()
+
+        inv = None
+
+        if r == z3.sat:
+            m = s.model()
+            inv = {
+                l: z3.simplify(m.eval(P[l](*S.X)))
+                for l in S.locais
+            }
+
+        # Adaptação: recolha opcional das estatísticas.
+        if devolver_estatisticas:
+            stats = s.statistics()
+
+            estatisticas = {
+                chave: stats.get_key_value(chave)
+                for chave in stats.keys()
+            }
+
+            return str(r), inv, estatisticas
+
+        return str(r), inv
+
+    return (spacer,)
+
+
+@app.cell
+def _(e_invariante, e_modelo, para_booleano, para_cfa, perf_counter, spacer):
+    # Código gerado pela LLM (ChatGPT).
+
+    def executar_spacer(S, timeout_ms=10_000):
+        inicio = perf_counter()
+
+        C = para_cfa(S)
+
+        resultado, testemunha, estatisticas = spacer(
+            C,
+            timeout_ms=timeout_ms,
+            devolver_estatisticas=True
+        )
+
+        inv = None
+        modelo_valido = None
+        invariante_valido = None
+
+        if resultado == "sat":
+            modelo_valido = e_modelo(C, testemunha)
+
+            inv = para_booleano(S, C, testemunha["do"])
+            invariante_valido = e_invariante(S, inv)
+
+            estado = (
+                "Seguro"
+                if modelo_valido and invariante_valido
+                else "Invariante inválido"
+            )
+
+        elif resultado == "unsat":
+            estado = "Inseguro"
+
+        else:
+            estado = "Inconclusivo"
+
+        return {
+            "resultado": resultado,
+            "estado": estado,
+            "tempo": perf_counter() - inicio,
+            "testemunha": testemunha,
+            "invariante": inv,
+            "modelo_valido": modelo_valido,
+            "invariante_valido": invariante_valido,
+            "estatisticas": estatisticas
+        }
+
+    return (executar_spacer,)
+
+
+@app.cell
+def _(anel, bfs, executar_spacer, mo):
+    # Código gerado pela LLM (ChatGPT).
+
+    resultados_spacer = {}
+
+    _linhas = []
+    _invariantes = []
+    _estatisticas = {}
+
+    for _N in (2, 3):
+        for _regenera in (False, True):
+            _S = anel(_N, regenera=_regenera)
+            _r = executar_spacer(_S)
+
+            resultados_spacer[_N, _regenera] = _r
+
+            # Validação independente através da BFS.
+            _seguro_bfs = not bfs(
+                _N, regenera=_regenera
+            )["erros"]
+
+            _concorda = None
+
+            if _r["resultado"] == "sat":
+                assert _r["modelo_valido"]
+                assert _r["invariante_valido"]
+
+            if _r["estado"] in ("Seguro", "Inseguro"):
+                _concorda = (
+                    (_r["estado"] == "Seguro") == _seguro_bfs
+                )
+
+                assert _concorda
+
+            _linhas.append({
+                "N": _N,
+                "Regeneração": "Sim" if _regenera else "Não",
+                "Resultado": _r["resultado"],
+                "Estado": _r["estado"],
+                "Tempo (s)": round(_r["tempo"], 4),
+                "e_modelo": _r["modelo_valido"],
+                "e_invariante": _r["invariante_valido"],
+                "Concordância BFS": _concorda
+            })
+
+            _titulo = f"N={_N}, regeneração={_regenera}"
+
+            if _r["invariante"] is not None:
+                _invariantes.append(
+                    f"#### Invariante — {_titulo}\n\n"
+                    f"```lisp\n{_r['invariante'].sexpr()}\n```"
+                )
+
+            _estatisticas[_titulo] = mo.ui.table([
+                {"Estatística": _chave, "Valor": str(_valor)}
+                for _chave, _valor in sorted(
+                    _r["estatisticas"].items()
+                )
+            ], selection=None)
+
+    mo.vstack([
+        mo.md("### 5.3. Resultados iniciais do Spacer"),
+        mo.ui.table(_linhas, selection=None),
+        mo.md("\n\n---\n\n".join(_invariantes)),
+        mo.md("#### Estatísticas disponibilizadas pelo solver"),
+        mo.accordion(_estatisticas)
     ])
 
 
