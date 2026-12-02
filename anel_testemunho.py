@@ -1174,5 +1174,946 @@ def _(mo):
     """)
 
 
+@app.cell
+def _(z3):
+    # Código original do docente — cap4/pdr_lia.py.
+    # Reutilizado sem alterações.
+
+    def mbp(model, elim, fml):
+        """Model-based projection: elimina as variáveis `elim` de `fml`, guiado por `model`.
+        O resultado R satisfaz  model ⊨ R  e  R → ∃ elim · fml."""
+        n = len(elim)
+        arr = (z3.z3types.Ast * n)(*[v.as_ast() for v in elim])
+        r = z3.Z3_qe_model_project(fml.ctx_ref(), model.model, n, arr, fml.as_ast())
+        return z3.ExprRef(r, fml.ctx)
+
+
+    def literais(f):
+        """Fórmula (conjunção) -> lista de literais; igualdades inteiras partidas em ≤ e ≥."""
+        f = z3.simplify(f)
+        if z3.is_true(f):
+            return []
+        if z3.is_and(f):
+            return [l for c in f.children() for l in literais(c)]
+        if z3.is_eq(f) and z3.is_int(f.arg(0)):
+            return [f.arg(0) <= f.arg(1), f.arg(0) >= f.arg(1)]
+        return [f]
+
+
+    def conj(cubo):
+        return z3.And(cubo) if len(cubo) > 1 else (cubo[0] if cubo else z3.BoolVal(True))
+
+    return conj, literais, mbp
+
+
+@app.cell
+def _(z3):
+    # Código original do docente — cap4/pdr_lia.py.
+    # Reutilizado sem alterações.
+
+    class CFA:
+        """Variáveis inteiras, local inicial, local de erro e uma relação τ(X,X') por ramo."""
+
+        def __init__(self, nomes, ramos, programa, init="system", error="error"):
+            self.nomes = nomes
+            self.X = [z3.Int(n) for n in nomes]
+            self.Xp = [z3.Int(n + "'") for n in nomes]
+            self.init, self.error = init, error
+            self.ramos = ramos
+            self.programa = programa
+            self.locais = sorted({l for e in ramos for l in e},
+                                 key=lambda l: (l != init, l == error))
+
+        def linha(self, f):                 # f(X) -> f(X')
+            return z3.substitute(f, *zip(self.X, self.Xp))
+
+        def entradas(self, l):              # ramos que chegam a l
+            return [(a, t) for (a, b), t in self.ramos.items() if b == l]
+
+    return (CFA,)
+
+
+@app.cell
+def _(conj, literais, mbp, z3):
+    # Código original do docente — cap4/pdr_lia.py.
+    # Reutilizado sem alterações.
+
+    class Limite(Exception):
+        pass
+
+
+    class PDR:
+        def __init__(self, S, generalizar=True, usar_mbp=True, max_N=10, max_passos=300):
+            self.S, self.generalizar, self.usar_mbp = S, generalizar, usar_mbp
+            self.max_N, self.max_passos = max_N, max_passos
+            self.lemas = {l: [] for l in S.locais}    # local -> [[cubo, nível]] ; lema = ¬cubo
+            self.N, self.passos, self.log = 0, 0, []
+
+        def nota(self, acao, local, formula):
+            self.log.append({"N": self.N, "ação": acao, "local": local, "fórmula": formula})
+
+        def F(self, i, l):
+            """Frame F_i(ℓ): conjunção dos lemas de nível ≥ i."""
+            if l == self.S.init:
+                return z3.BoolVal(True)
+            if i == 0:
+                return z3.BoolVal(False)
+            return z3.And([z3.Not(conj(c)) for c, k in self.lemas[l] if k >= i])
+
+        def tem_predecessor(self, cubo, l, i):
+            """Algum ramo (a,l) com F_{i-1}(a) ∧ τ ∧ cubo' satisfazível?"""
+            for a, tau in self.S.entradas(l):
+                s = z3.Solver()
+                s.add(self.F(i - 1, a), tau, self.S.linha(conj(cubo)))
+                if s.check() == z3.sat:
+                    return a, tau, s.model()
+            return None
+
+        def predecessor(self, tau, cubo, m):
+            S = self.S
+            if self.usar_mbp:      # cubo de (des)igualdades lineares: cobre infinitos estados
+                return literais(mbp(m, S.Xp, z3.And(tau, S.linha(conj(cubo)))))
+            return [v == m.eval(v, model_completion=True) for v in S.X]   # um só estado
+
+        def generaliza(self, cubo, l, i):
+            """Retira literais enquanto o cubo continuar sem predecessores em F_{i-1}."""
+            if not self.generalizar:
+                return cubo
+            cubo = list(cubo)
+            for lit in list(cubo):
+                menor = [k for k in cubo if not k.eq(lit)]
+                if self.tem_predecessor(menor, l, i) is None:
+                    cubo = menor
+            return cubo
+
+        def novo_lema(self, cubo, l, nivel):
+            for lem in self.lemas[l]:
+                if len(lem[0]) == len(cubo) and all(a.eq(b) for a, b in zip(lem[0], cubo)):
+                    lem[1] = max(lem[1], nivel)
+                    return
+            self.lemas[l].append([cubo, nivel])
+
+        def bloqueia(self, cubo, l, i):
+            """Trata a obrigação (cubo, l, i). Devolve None ou o caminho de um contra-exemplo."""
+            S = self.S
+            pilha = [(cubo, l, i, None)]
+            while pilha:
+                self.passos += 1
+                if self.passos > self.max_passos:
+                    raise Limite
+                ob = pilha[-1]
+                cubo, l, i, _ = ob
+                if l == S.init:                       # P_system = True: é um estado inicial
+                    caminho = []
+                    while ob:
+                        caminho.append(ob[1])
+                        ob = ob[3]
+                    self.nota("contra-exemplo", "", " → ".join(caminho))
+                    return caminho
+                r = self.tem_predecessor(cubo, l, i)
+                if r is None:
+                    g = self.generaliza(cubo, l, i)
+                    j = i                             # empurra o lema o mais longe possível
+                    while j < self.N and self.tem_predecessor(g, l, j + 1) is None:
+                        j += 1
+                    self.novo_lema(g, l, j)
+                    self.nota(f"lema em F_{j}", l, str(z3.simplify(z3.Not(conj(g)))))
+                    pilha.pop()
+                else:
+                    a, tau, m = r
+                    p = self.predecessor(tau, cubo, m)
+                    self.nota(f"obrigação de nível {i - 1}", a, str(conj(p)))
+                    pilha.append((p, a, i - 1, ob))
+            return None
+
+        def propaga(self):
+            """Empurra lemas; devolve i se F_i = F_{i+1} em todos os locais."""
+            for i in range(1, self.N + 1):
+                for l in self.S.locais:
+                    for lem in self.lemas[l]:
+                        if lem[1] == i and self.tem_predecessor(lem[0], l, i + 1) is None:
+                            lem[1] = i + 1
+                if all(k != i for l in self.S.locais for _, k in self.lemas[l]):
+                    return i
+            return None
+
+        def resolve(self):
+            S = self.S
+            try:
+                while self.N < self.max_N:
+                    self.N += 1
+                    self.nota("novo frame", "", f"N = {self.N}")
+                    cex = self.bloqueia([], S.error, self.N)
+                    if cex:
+                        return "unsat", cex
+                    i = self.propaga()
+                    if i is not None:
+                        self.nota("ponto fixo", "", f"F_{i} = F_{i + 1}")
+                        return "sat", {l: z3.simplify(self.F(i + 1, l)) for l in S.locais}
+            except Limite:
+                self.nota("limite de passos", "", f"{self.max_passos} obrigações tratadas")
+            return "unknown", None
+
+    return (PDR,)
+
+
+@app.cell
+def _(z3):
+    # Código original do docente — cap4/pdr_lia.py.
+    # Reutilizado sem alterações.
+
+    def e_modelo(S, inv):
+        """Verificação independente: `inv` satisfaz todas as CHC's?"""
+        if not z3.is_true(inv[S.init]):
+            return False
+        for (a, b), tau in S.ramos.items():
+            s = z3.Solver()
+            s.add(inv[a], tau, z3.Not(S.linha(inv[b])))
+            if s.check() != z3.unsat:
+                return False
+        s = z3.Solver()
+        s.add(inv[S.error])
+        return s.check() == z3.unsat
+
+    return (e_modelo,)
+
+
+@app.cell
+def _(And, CFA, instanciar, z3):
+    # Código gerado pela LLM (ChatGPT).
+    # Tradução do SFOTS proposicional para o CFA em LIA.
+
+    def para_cfa(S):
+        nomes = [str(v) for v in S["X"]]
+
+        X = [z3.Int(n) for n in nomes]
+        Xp = [z3.Int(n + "'") for n in nomes]
+
+        D = And([And(v >= 0, v <= 1) for v in X])
+        Dp = And([And(v >= 0, v <= 1) for v in Xp])
+
+        B = [v == 1 for v in X]
+        Bp = [v == 1 for v in Xp]
+
+        I = instanciar(S["I"], S["X"], Bp)
+
+        T = instanciar(
+            S["T"],
+            S["X"] + S["Xp"],
+            B + Bp
+        )
+
+        E = instanciar(S["E"], S["X"], B)
+
+        ramos = {
+            ("system", "do"): And(I, Dp),
+
+            ("do", "do"): And(D, T, Dp),
+
+            ("do", "error"): And(
+                D, E, And([a == b for a, b in zip(X, Xp)]), Dp
+            )
+        }
+
+        return CFA(
+            nomes,
+            ramos,
+            f"Anel N={S['N']}, regenera={S['regenera']}"
+        )
+
+
+    def para_booleano(S, C, inv):
+        """Converte o invariante inteiro para as variáveis booleanas."""
+        return z3.simplify(
+            instanciar(
+                inv,
+                C.X,
+                [z3.If(v, 1, 0) for v in S["X"]]
+            )
+        )
+
+    return para_booleano, para_cfa
+
+
+@app.cell
+def _(And, Or, anel, instanciar, mo, para_cfa, verificar_equivalencia, z3):
+    # Código gerado pela LLM (ChatGPT).
+
+    for _N in (2, 3):
+        for _regenera in (False, True):
+            _S = anel(_N, _regenera)
+            _C = para_cfa(_S)
+
+            # Codificação booleana das variáveis inteiras
+            _origem = _C.X + _C.Xp
+            _destino = [
+                z3.If(v, 1, 0)
+                for v in _S["X"] + _S["Xp"]
+            ]
+
+            _Ip = instanciar(_S["I"], _S["X"], _S["Xp"])
+
+            _identidade = And([
+                a == b for a, b in zip(_S["X"], _S["Xp"])
+            ])
+
+            _esperadas = {
+                ("system", "do"): _Ip,
+                ("do", "do"): _S["T"],
+                ("do", "error"): And(_S["E"], _identidade)
+            }
+
+            for _ramo, _esperada in _esperadas.items():
+                _tau = _C.ramos[_ramo]
+
+                # Equivalência no domínio booleano
+                verificar_equivalencia(
+                    instanciar(_tau, _origem, _destino),
+                    _esperada,
+                    str(_ramo)
+                )
+
+                # Verificação das restrições de domínio
+                _variaveis = (
+                    _C.Xp if _ramo[0] == "system"
+                    else _C.X + _C.Xp
+                )
+
+                _dominio = And([
+                    Or(v == 0, v == 1) for v in _variaveis
+                ])
+
+                verificar_equivalencia(
+                    _tau,
+                    And(_tau, _dominio),
+                    f"Domínio de {_ramo}"
+                )
+
+    mo.md("**Validação da tradução do SFOTS para CFA: OK**")
+
+
+@app.cell
+def _(PDR, e_invariante, e_modelo, para_booleano, para_cfa):
+    # Código gerado pela LLM (ChatGPT).
+    # Execução e validação independente do resultado do PDR.
+
+    from time import perf_counter
+
+
+    def executar_pdr(S, max_N=10, max_passos=300,
+                     generalizar=True, usar_mbp=True):
+
+        C = para_cfa(S)
+
+        pdr = PDR(
+            C,
+            generalizar=generalizar,
+            usar_mbp=usar_mbp,
+            max_N=max_N,
+            max_passos=max_passos
+        )
+
+        inicio = perf_counter()
+        resultado, testemunha = pdr.resolve()
+        tempo = perf_counter() - inicio
+
+        inv = None
+        modelo_valido = None
+        invariante_valido = None
+
+        if resultado == "sat":
+            modelo_valido = e_modelo(C, testemunha)
+
+            inv = para_booleano(S, C, testemunha["do"])
+            invariante_valido = e_invariante(S, inv)
+
+            estado = (
+                "Seguro"
+                if modelo_valido and invariante_valido
+                else "Invariante inválido"
+            )
+
+        elif resultado == "unsat":
+            estado = "Inseguro"
+
+        else:
+            estado = "Inconclusivo"
+
+        return {
+            "resultado": resultado,
+            "estado": estado,
+            "tempo": tempo,
+            "frames": pdr.N,
+            "obrigacoes": pdr.passos,
+            "testemunha": testemunha,
+            "invariante": inv,
+            "modelo_valido": modelo_valido,
+            "invariante_valido": invariante_valido
+        }
+
+    return executar_pdr, perf_counter
+
+
+@app.cell
+def _(anel, bfs, executar_pdr, mo, z3):
+    # Código gerado pela LLM (ChatGPT).
+
+    resultados_pdr = {}
+    _linhas = []
+    _invariantes = []
+
+    for _N in (2, 3):
+        _S = anel(_N)
+        _r = executar_pdr(_S)
+
+        resultados_pdr[_N] = _r
+
+        # A BFS é utilizada apenas como referência independente.
+        _seguro_bfs = not bfs(_N)["erros"]
+
+        if _r["estado"] in ("Seguro", "Inseguro"):
+            _concorda = (_r["estado"] == "Seguro") == _seguro_bfs
+            assert _concorda, f"Discordância com a BFS para N={_N}"
+        else:
+            _concorda = None
+
+        _linhas.append({
+            "N": _N,
+            "Resultado": _r["resultado"],
+            "Estado": _r["estado"],
+            "Tempo (s)": round(_r["tempo"], 4),
+            "Frames": _r["frames"],
+            "Obrigações": _r["obrigacoes"],
+            "e_modelo": _r["modelo_valido"],
+            "e_invariante": _r["invariante_valido"],
+            "Concordância BFS": _concorda
+        })
+
+        if _r["invariante"] is not None:
+            _invariantes.append(
+                f"#### Invariante obtido para N = {_N}\n\n"
+                "**Representação em LIA:**\n\n"
+                f"```lisp\n{_r['testemunha']['do'].sexpr()}\n```\n\n"
+                "**Representação no SFOTS original:**\n\n"
+                f"```lisp\n{_r['invariante'].sexpr()}\n```"
+            )
+
+    mo.vstack([
+        mo.md(f"""
+    ### 3.3. Resultados do PDR
+
+    Parâmetros de execução:
+
+    - Generalização: ativada.
+    - MBP: ativada.
+    - Limite de frames: 10.
+    - Limite de obrigações: 300.
+    - Versão do Z3: {z3.get_version_string()}.
+
+    O tempo apresentado corresponde exclusivamente à execução do PDR.
+    """),
+        mo.ui.table(_linhas, selection=None),
+        mo.md("\n\n---\n\n".join(_invariantes))
+    ])
+    return (resultados_pdr,)
+
+
+@app.cell
+def _(anel, bfs, executar_pdr, mo, resultados_pdr):
+    # Código gerado pela LLM (ChatGPT).
+    # Repetição para N=3 com aumento do limite de obrigações.
+
+    resultado_pdr_600 = executar_pdr(anel(3), max_passos=600)
+
+    _linhas = []
+
+    for _limite, _r in (
+        (300, resultados_pdr[3]),
+        (600, resultado_pdr_600)
+    ):
+        _linhas.append({
+            "Limite de obrigações": _limite,
+            "Resultado": _r["resultado"],
+            "Estado": _r["estado"],
+            "Tempo (s)": round(_r["tempo"], 4),
+            "Frames": _r["frames"],
+            "Obrigações": _r["obrigacoes"],
+            "e_modelo": _r["modelo_valido"],
+            "e_invariante": _r["invariante_valido"]
+        })
+
+    if resultado_pdr_600["estado"] in ("Seguro", "Inseguro"):
+        assert (
+            resultado_pdr_600["estado"] == "Seguro"
+        ) == (not bfs(3)["erros"])
+
+    mo.vstack([
+        mo.md("#### Influência do limite de obrigações para N=3"),
+        mo.ui.table(_linhas, selection=None),
+        mo.md(
+            "**Invariante obtido no SFOTS original:**\n\n"
+            f"```lisp\n{resultado_pdr_600['invariante'].sexpr()}\n```"
+            if resultado_pdr_600["invariante"] is not None
+            else "Não foi obtido um invariante."
+        )
+    ])
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ### 3.4. Discussão dos resultados do PDR
+
+    | N | Limite de obrigações | Resultado | Tempo (s) | Frames | Obrigações |
+    |---:|---:|---|---:|---:|---:|
+    | 2 | 300 | sat | 16,1564 | 7 | 65 |
+    | 3 | 300 | unknown | 153,1217 | 8 | 301 |
+    | 3 | 600 | sat | 135,3049 | 7 | 319 |
+
+    Para N=2, o PDR demonstrou a segurança com os parâmetros originais
+    do docente.
+
+    Para N=3, a primeira execução atingiu o limite de obrigações sem
+    encontrar um invariante. O aumento desse limite para 600 permitiu,
+    na segunda execução, atingir um ponto fixo e demonstrar a segurança.
+
+    Os invariantes obtidos passaram nas verificações independentes
+    e_modelo e e_invariante, confirmando a segurança no CFA traduzido
+    e no SFOTS original. Os resultados conclusivos concordam com a BFS.
+
+    Apesar de a segunda execução para N=3 apresentar um tempo inferior,
+    não podemos concluir que aumentar o limite melhora o desempenho.
+
+    As execuções são independentes e podem apresentar diferenças nos
+    modelos encontrados pelo solver, nos lemas aprendidos e nas condições
+    de execução. Seriam necessárias várias repetições para avaliar
+    essa variabilidade.
+
+    Os tempos observados motivam uma análise posterior da eficiência
+    da tradução para LIA, que será considerada na quinta alínea.
+
+    *Discussão elaborada com auxílio da LLM (ChatGPT), a partir dos
+    resultados experimentais obtidos pelo grupo.*
+    """)
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ### 3.5. Verificação por interpolantes e invariantes
+
+    Seguimos o algoritmo apresentado na primeira parte do Capítulo 4:
+
+    - [Model-checking com interpolantes e invariantes](https://github.com/jmvalenca/LC/blob/main/cap4/cap4_1_mc_interpolantes.py)
+    - [Interpolantes e invariantes](https://github.com/jmvalenca/LC/blob/main/cap4/cap4_1_interpolantes_invariantes.py)
+    - [Interpolação através de CHCs](https://github.com/jmvalenca/LC/blob/main/cap4/cap4_3_chc_exemplos.py)
+
+    Consideramos as relações de acessibilidade:
+
+    $$
+    R_n=I(X_0)\land\bigwedge_{i=0}^{n-1}T(X_i,X_{i+1})
+    $$
+
+    $$
+    U_m=E(Y_0)\land\bigwedge_{j=0}^{m-1}T(Y_{j+1},Y_j)
+    $$
+
+    Se a fórmula
+
+    $$Q_{n,m}=R_n\land(X_n=Y_m)\land U_m$$
+
+    for satisfazível, existe um traço de erro com n+m transições.
+
+    Caso contrário, calculamos um interpolante C de:
+
+    $$A=R_n\land(X_n=Y_m),\qquad B=U_m$$
+
+    O interpolante satisfaz $A\Rightarrow C$ e
+    $C\land B\Rightarrow\bot$, contendo apenas variáveis comuns
+    a A e B.
+
+    O seu cálculo é efetuado através de duas CHCs, resolvidas pelo Spacer.
+
+    #### Rotina do majorante
+
+    Se C não for preservado pela relação de transição, procuramos
+    um majorante invariante M, inicialmente igual a C.
+
+    Calculamos um interpolante $C^*$ de:
+
+    $$A^*=M(X_n)\land T(X_n,Y_m),\qquad B=U_m$$
+
+    Se $A^*\land B$ for satisfazível, a rotina falha.
+    Caso contrário:
+
+    - Se $C^*\Rightarrow M$, encontramos um majorante invariante.
+    - Caso contrário, atualizamos $M\leftarrow M\lor C^*$.
+
+    #### Estratégia de incremento
+
+    Adotamos a estratégia «só m», mantendo n=0.
+
+    Esta escolha permite que os interpolantes utilizem variáveis
+    de espera e de posse do testemunho, que não aparecem diretamente
+    no predicado de erro.
+
+    #### Complementação do certificado
+
+    Um candidato invariante C que separa I de $U_m$ pode não excluir
+    diretamente os estados de erro quando m>0.
+
+    Caso C não passe em e_invariante, definimos:
+
+    $$B_0(X)=E(X)$$
+
+    $$
+    B_{j+1}(X)=\exists X'\cdot(T(X,X')\land B_j(X'))
+    $$
+
+    E completamos o certificado através de:
+
+    $$
+    J(X)=C(X)\land\bigwedge_{j=0}^{m-1}\neg B_j(X)
+    $$
+
+    O predicado resultante exclui os estados que podem atingir o erro
+    em menos de m transições.
+
+    O invariante final é sempre validado através de e_invariante.
+
+    A implementação adapta os materiais do docente à representação
+    do SFOTS desenvolvida neste trabalho, com auxílio da LLM (ChatGPT).
+    """)
+
+
+@app.cell
+def _(z3):
+    # Código original do docente — cap4/cap4_3_chc_exemplos.py.
+    # Reutilizado sem alterações.
+
+    def free_vars(fml):
+        """Conjunto das constantes não interpretadas de uma fórmula."""
+        seen, vs = set(), set()
+
+        def fv(f):
+            if f in seen:
+                return
+            seen.add(f)
+            if z3.is_app(f):
+                if f.num_args() == 0 and f.decl().kind() == z3.Z3_OP_UNINTERPRETED:
+                    vs.add(f)
+                for ch in f.children():
+                    fv(ch)
+            elif z3.is_quantifier(f):
+                fv(f.body())
+
+        fv(fml)
+        return vs
+
+
+    def interpolate(A, B, timeout=10_000):
+        """Interpolação de Craig binária por redução a CHC."""
+        As, Bs = free_vars(A), free_vars(B)
+        shared = sorted(As & Bs, key=str)
+        Itp = z3.Function("Itp", *([v.sort() for v in shared] + [z3.BoolSort()]))
+        C = Itp(*shared)
+        chc0 = z3.ForAll(list(As), z3.Implies(A, C))
+        chc1 = z3.ForAll(list(Bs), z3.Implies(z3.And(C, B), z3.BoolVal(False)))
+        solver = z3.SolverFor("HORN")
+        solver.set("timeout", timeout)
+        solver.add(chc0, chc1)
+        r = solver.check()
+        return r, (solver.model().eval(C) if r == z3.sat else None)
+
+    return free_vars, interpolate
+
+
+@app.cell
+def _(Not, free_vars, interpolate, z3):
+    # Código adaptado pela LLM (ChatGPT) dos materiais do Capítulo 4.
+
+    def tem_quantificadores(f):
+        if z3.is_quantifier(f):
+            return True
+        return z3.is_app(f) and any(
+            tem_quantificadores(ch) for ch in f.children()
+        )
+
+
+    def sem_quantificadores(f, timeout=10_000):
+        if tem_quantificadores(f):
+            g = z3.Goal()
+            g.add(f)
+
+            try:
+                f = z3.TryFor(z3.Tactic("qe"), timeout)(g).as_expr()
+            except z3.Z3Exception as e:
+                raise RuntimeError(f"Eliminação de quantificadores: {e}")
+
+            if tem_quantificadores(f):
+                raise RuntimeError("Não foi possível eliminar os quantificadores.")
+
+        return z3.simplify(f)
+
+
+    def consulta_unsat(*formulas, timeout=10_000):
+        solver = z3.Solver()
+        solver.set("timeout", timeout)
+        solver.add(*formulas)
+
+        resultado = solver.check()
+
+        if resultado == z3.unknown:
+            raise RuntimeError(f"Solver: {solver.reason_unknown()}")
+
+        return resultado == z3.unsat
+
+
+    def interpolante_chc(A, B, timeout=10_000):
+        resultado, C = interpolate(A, B, timeout)
+
+        if resultado != z3.sat:
+            raise RuntimeError(f"Interpolação: {resultado}")
+
+        C = sem_quantificadores(C, timeout)
+
+        if not free_vars(C) <= (free_vars(A) & free_vars(B)):
+            raise RuntimeError("Interpolante com variáveis não partilhadas.")
+
+        if not (
+            consulta_unsat(A, Not(C), timeout=timeout)
+            and consulta_unsat(C, B, timeout=timeout)
+        ):
+            raise RuntimeError("Interpolante inválido.")
+
+        return C
+
+    return consulta_unsat, interpolante_chc, sem_quantificadores
+
+
+@app.cell
+def _(
+    And,
+    Not,
+    Or,
+    clone,
+    consulta_unsat,
+    e_invariante,
+    instanciar,
+    interpolante_chc,
+    perf_counter,
+    sem_quantificadores,
+    z3,
+):
+    # Código adaptado pela LLM (ChatGPT) de
+    # cap4/cap4_1_mc_interpolantes.py do docente.
+    # Estratégia "só m" e complementação do certificado.
+
+    def itp_mc(S, max_iter=10, max_maj=8, timeout=10_000):
+        inicio = perf_counter()
+
+        X0 = clone(S, "X0")
+        X1 = clone(S, "X1")
+        Y = [clone(S, f"Y{j}") for j in range(max_iter)]
+
+        R0 = instanciar(S["I"], S["X"], X0)
+        Um = instanciar(S["E"], S["X"], Y[0])
+
+        def em(f, x):
+            return instanciar(f, S["X"], x)
+
+        def T(x, y):
+            return instanciar(
+                S["T"], S["X"] + S["Xp"], x + y
+            )
+
+        def inconsistente(*fs):
+            return consulta_unsat(*fs, timeout=timeout)
+
+        def itp(A, B, topo):
+            C = interpolante_chc(A, B, timeout)
+            return instanciar(C, topo, S["X"])
+
+        resultado = "unknown"
+        invariante = None
+        complementado = False
+        iteracoes = 0
+        iteracoes_maj = 0
+        motivo = "Limite de iterações atingido."
+        m = 0
+
+        try:
+            for m in range(max_iter):
+                iteracoes += 1
+                Ym = Y[m]
+
+                # 1. Verificação da acessibilidade
+                A = And(
+                    R0,
+                    And([a == b for a, b in zip(X0, Ym)])
+                )
+
+                if not inconsistente(A, Um):
+                    resultado = "unsafe"
+                    motivo = "Existe um traço de erro."
+                    break
+
+                # 2. Cálculo do interpolante
+                C = itp(A, Um, Ym)
+                candidato = None
+
+                # 3. Verificação de invariância
+                if inconsistente(
+                    em(C, X0), T(X0, X1), Not(em(C, X1))
+                ):
+                    candidato = C
+
+                # 4. Rotina do majorante
+                else:
+                    M = C
+
+                    for _ in range(max_maj):
+                        iteracoes_maj += 1
+
+                        A5 = And(em(M, X0), T(X0, Ym))
+
+                        if not inconsistente(A5, Um):
+                            break
+
+                        Cs = itp(A5, Um, Ym)
+
+                        if inconsistente(Cs, Not(M)):
+                            candidato = M
+                            break
+
+                        M = z3.simplify(Or(M, Cs))
+
+                # 5. Validação e eventual complementação
+                if candidato is not None:
+
+                    valido = e_invariante(S, candidato)
+
+                    if not valido and m > 0:
+                        complementado = True
+                        B = S["E"]
+
+                        for j in range(m):
+                            candidato = And(candidato, Not(B))
+
+                            if j + 1 < m:
+                                Bp = em(B, S["Xp"])
+
+                                B = sem_quantificadores(
+                                    z3.Exists(
+                                        S["Xp"],
+                                        And(S["T"], Bp)
+                                    ),
+                                    timeout
+                                )
+
+                        candidato = z3.simplify(candidato)
+                        valido = e_invariante(S, candidato)
+
+                    if valido:
+                        resultado = "safe"
+                        invariante = candidato
+                        motivo = "Invariante validado."
+                    else:
+                        motivo = "Não foi possível validar o certificado."
+
+                    break
+
+                # 6. Incremento de m através da transição inversa
+                if m + 1 < max_iter:
+                    Um = And(Um, T(Y[m + 1], Ym))
+
+        except RuntimeError as e:
+            motivo = str(e)
+
+        return {
+            "resultado": resultado,
+            "invariante": invariante,
+            "n": 0,
+            "m": m,
+            "iteracoes": iteracoes,
+            "iteracoes_maj": iteracoes_maj,
+            "complementado": complementado,
+            "invariante_valido": (
+                True if resultado == "safe" else None
+            ),
+            "tempo": perf_counter() - inicio,
+            "motivo": motivo
+        }
+
+    return (itp_mc,)
+
+
+@app.cell
+def _(anel, bfs, itp_mc, mo):
+    # Código gerado pela LLM (ChatGPT).
+
+    resultados_itp = {}
+    _linhas = []
+    _invariantes = []
+
+    for _N in (2, 3):
+        _S = anel(_N)
+        _r = itp_mc(_S)
+
+        resultados_itp[_N] = _r
+
+        # Comparação independente com a BFS
+        _seguro_bfs = not bfs(_N)["erros"]
+        _concorda = None
+
+        if _r["resultado"] in ("safe", "unsafe"):
+            _concorda = (
+                (_r["resultado"] == "safe") == _seguro_bfs
+            )
+
+            assert _concorda, f"Discordância com a BFS para N={_N}"
+
+        _linhas.append({
+            "N": _N,
+            "Resultado": _r["resultado"],
+            "Tempo (s)": round(_r["tempo"], 4),
+            "(n, m)": f"({_r['n']}, {_r['m']})",
+            "Iterações": _r["iteracoes"],
+            "Iterações majorante": _r["iteracoes_maj"],
+            "Complementado": _r["complementado"],
+            "e_invariante": _r["invariante_valido"],
+            "Concordância BFS": _concorda,
+            "Observação": _r["motivo"]
+        })
+
+        if _r["invariante"] is not None:
+            _invariantes.append(
+                f"#### Invariante obtido para N = {_N}\n\n"
+                f"```lisp\n{_r['invariante'].sexpr()}\n```"
+            )
+
+    mo.vstack([
+        mo.md("""
+    ### 3.6. Resultados dos interpolantes e invariantes
+
+    Parâmetros de execução:
+
+    - Estratégia: só m.
+    - Limite de iterações: 10.
+    - Limite de iterações do majorante por par: 8.
+    - Timeout das consultas SMT e CHC e da eliminação
+      de quantificadores: 10 segundos.
+
+    Os invariantes obtidos são validados no SFOTS original.
+    A BFS é utilizada exclusivamente como referência independente.
+    """),
+        mo.ui.table(_linhas, selection=None),
+        mo.md(
+            "\n\n---\n\n".join(_invariantes)
+            or "Não foram obtidos invariantes."
+        )
+    ])
+
+
 if __name__ == "__main__":
     app.run()
