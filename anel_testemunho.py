@@ -1687,6 +1687,11 @@ def _(mo):
     mo.md(r"""
     ### 3.4. Discussão dos resultados do PDR
 
+    *Resultados históricos obtidos durante o desenvolvimento,
+    utilizando a tradução original para LIA (versão A).
+    As tabelas produzidas pela execução atual do notebook utilizam
+    a tradução definitiva (versão C).*
+
     | N | Limite de obrigações | Resultado | Tempo (s) | Frames | Obrigações |
     |---:|---:|---|---:|---:|---:|
     | 2 | 300 | sat | 16,1564 | 7 | 65 |
@@ -2143,6 +2148,10 @@ def _(mo):
     mo.md(r"""
     ### 3.7. Discussão dos resultados dos interpolantes e invariantes
 
+    *Resultados da experiência inicial dos interpolantes.
+    A comparação final utiliza novas execuções e um critério
+    uniforme de medição.*
+
     | N | Resultado | Tempo (s) | Par (n,m) | Iterações | Iterações do majorante |
     |---:|---|---:|---|---:|---:|
     | 2 | safe | 0,7559 | (0,1) | 2 | 7 |
@@ -2462,6 +2471,9 @@ def _(mo):
     mo.md(r"""
     ### 4.4. Discussão dos resultados
 
+    *Resultados históricos da análise inicial da regeneração.
+    O PDR utilizava ainda a tradução original para LIA.*
+
     | N | Algoritmo | Resultado | Tempo (s) | Frames / Iterações | Obrigações / Majorante |
     |---:|---|---|---:|---:|---:|
     | 2 | PDR | unsat | 9,0008 | 7 | 78 |
@@ -2549,6 +2561,15 @@ def _(mo):
     Adotámos a versão C pela simplicidade da representação e pelos
     resultados observados. Contudo, uma única execução por versão
     não permite estabelecer conclusões gerais de desempenho.
+
+    Após a integração definitiva da versão C, uma nova execução
+    do PDR para N=3, sem regeneração e com o limite original
+    de 300 obrigações, devolveu sat em 31,0104 segundos,
+    com 7 frames e 123 obrigações.
+
+    Este resultado confirmou a capacidade de concluir a verificação
+    com os limites originais, embora não permita estabelecer,
+    isoladamente, uma melhoria geral de desempenho.
 
     As simplificações foram integradas diretamente em para_cfa,
     mantendo o algoritmo original do PDR inalterado.
@@ -2791,6 +2812,605 @@ def _(anel, bfs, executar_spacer, mo):
         mo.md("#### Estatísticas disponibilizadas pelo solver"),
         mo.accordion(_estatisticas)
     ])
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ### 5.4. Metodologia experimental
+
+    Comparamos três algoritmos de verificação de segurança:
+
+    - PDR do docente, utilizando a tradução simplificada para LIA.
+    - Algoritmo de interpolantes e invariantes, com estratégia «só m».
+    - Spacer aplicado diretamente às CHCs do CFA simplificado.
+
+    Consideramos inicialmente N=2, N=3 e N=4, com e sem regeneração
+    do testemunho.
+
+    Realizamos uma execução por algoritmo e instância, utilizando
+    o mesmo ambiente e os seguintes parâmetros:
+
+    | Algoritmo | Limites |
+    |---|---|
+    | PDR | 10 frames e 600 obrigações |
+    | Interpolantes | 10 iterações principais, 8 por majorante e 10 s por consulta |
+    | Spacer | Timeout de 10 s do solver |
+
+    O tempo é medido através de perf_counter, imediatamente antes
+    e depois da execução de cada método, incluindo a tradução,
+    a descoberta, a extração e a validação do invariante.
+
+    Excluímos da medição a construção inicial do SFOTS, a BFS,
+    a apresentação dos resultados e o cálculo da dimensão do invariante.
+
+    A dimensão dos invariantes corresponde ao número de nós distintos
+    da AST da fórmula simplificada, expressa nas variáveis booleanas
+    do SFOTS original.
+
+    Os contadores específicos de cada algoritmo são registados
+    separadamente, uma vez que não possuem o mesmo significado.
+
+    Adotamos 300 segundos como referência de tempo razoável.
+    Este valor constitui um critério de paragem da experiência,
+    e não um timeout efetivo do PDR.
+
+    Para N<=3, os resultados são comparados com a BFS.
+    Todos os invariantes obtidos são validados independentemente.
+    Verificamos também a concordância entre os três algoritmos.
+
+    Uma resposta inconclusiva não constitui uma prova de segurança
+    nem de insegurança.
+
+    #### Nota sobre os resultados históricos
+
+    Os resultados das terceira e quarta alíneas foram obtidos antes
+    da simplificação da tradução para LIA e com os critérios de medição
+    utilizados nessas etapas do desenvolvimento.
+
+    São mantidos como registo histórico. A comparação experimental
+    final utiliza exclusivamente a implementação definitiva e um
+    critério uniforme de medição.
+
+    *Metodologia desenvolvida com auxílio da LLM (ChatGPT).*
+    """)
+
+
+@app.cell
+def _(z3):
+    # Código gerado pela LLM (ChatGPT).
+
+    def dimensao_invariante(inv):
+        """Conta os nós distintos da AST do invariante simplificado."""
+
+        if inv is None:
+            return None
+
+        vistos = set()
+        pilha = [z3.simplify(inv)]
+
+        while pilha:
+            f = pilha.pop()
+
+            if f.get_id() not in vistos:
+                vistos.add(f.get_id())
+                pilha.extend(f.children())
+
+        return len(vistos)
+
+    return (dimensao_invariante,)
+
+
+@app.cell
+def _(mo):
+    # Código gerado pela LLM (ChatGPT).
+
+    executar_comparacao = mo.ui.run_button(
+        label="Executar comparação dos três algoritmos"
+    )
+
+    executar_comparacao
+    return (executar_comparacao,)
+
+
+@app.cell
+def _(
+    anel,
+    bfs,
+    dimensao_invariante,
+    executar_comparacao,
+    executar_pdr,
+    executar_spacer,
+    itp_mc,
+    mo,
+    perf_counter,
+    z3,
+):
+    # Código gerado pela LLM (ChatGPT).
+    # Comparação experimental com critérios uniformes de medição.
+
+    import platform as _platform
+
+    mo.stop(
+        not executar_comparacao.value,
+        mo.md("Carregue no botão para iniciar a comparação.")
+    )
+
+    resultados_comparacao = {}
+
+    _linhas = []
+    _concordancias = []
+    _limite_tempo = 300
+
+    for _N in (2, 3, 4):
+
+        _parar = False
+
+        for _regenera in (False, True):
+
+            _S = anel(_N, regenera=_regenera)
+
+            _seguro_bfs = (
+                not bfs(_N, regenera=_regenera)["erros"]
+                if _N <= 3 else None
+            )
+
+            _estados = []
+
+            for _algoritmo in ("PDR", "Interpolantes", "Spacer"):
+
+                # Medição uniforme do tempo.
+                _inicio = perf_counter()
+
+                if _algoritmo == "PDR":
+                    _r = executar_pdr(_S, max_passos=600)
+
+                elif _algoritmo == "Interpolantes":
+                    _r = itp_mc(_S)
+
+                else:
+                    _r = executar_spacer(_S)
+
+                _tempo = perf_counter() - _inicio
+
+                # Normalização dos resultados.
+                if _r["resultado"] in ("sat", "safe"):
+                    _valido = (
+                        _r["invariante"] is not None
+                        and _r["invariante_valido"] is True
+                        and (
+                            _algoritmo == "Interpolantes"
+                            or _r["modelo_valido"] is True
+                        )
+                    )
+
+                    _estado = (
+                        "Seguro" if _valido
+                        else "Invariante inválido"
+                    )
+
+                elif _r["resultado"] in ("unsat", "unsafe"):
+                    _estado = "Inseguro"
+                    _valido = None
+
+                else:
+                    _estado = "Inconclusivo"
+                    _valido = None
+
+                _estados.append(_estado)
+
+                # Validação através da BFS para pequenas instâncias.
+                _bfs_ok = None
+
+                if (
+                    _seguro_bfs is not None
+                    and _estado in ("Seguro", "Inseguro")
+                ):
+                    _bfs_ok = (
+                        (_estado == "Seguro") == _seguro_bfs
+                    )
+
+                # Dimensão do invariante validado.
+                _dimensao = (
+                    dimensao_invariante(_r["invariante"])
+                    if _valido else None
+                )
+
+                # Estatísticas específicas do Spacer.
+                _stats = _r.get("estatisticas", {})
+
+                _linha = {
+                    "N": _N,
+                    "Regeneração": "Sim" if _regenera else "Não",
+                    "Algoritmo": _algoritmo,
+                    "Resultado": _r["resultado"],
+                    "Estado": _estado,
+                    "Tempo (s)": round(_tempo, 4),
+                    "Frames PDR": _r.get("frames"),
+                    "Obrigações PDR": _r.get("obrigacoes"),
+                    "Iterações ITP": _r.get("iteracoes"),
+                    "Majorante ITP": _r.get("iteracoes_maj"),
+                    "Profundidade Spacer": _stats.get("SPACER max depth"),
+                    "Inductive gen Spacer": _stats.get("SPACER inductive gen"),
+                    "Dimensão inv.": _dimensao,
+                    "Invariante válido": _valido,
+                    "Concordância BFS": _bfs_ok
+                }
+
+                _linhas.append(_linha)
+
+                resultados_comparacao[_N, _regenera, _algoritmo] = {
+                    **_r,
+                    "tempo_total": _tempo,
+                    "estado_normalizado": _estado,
+                    "dimensao_invariante": _dimensao,
+                    "concordancia_bfs": _bfs_ok
+                }
+
+                if (
+                    _tempo > _limite_tempo
+                    or _estado in ("Inconclusivo", "Invariante inválido")
+                    or _bfs_ok is False
+                ):
+                    _parar = True
+
+            # Concordância entre os três algoritmos.
+            _conclusivos = {
+                e for e in _estados
+                if e in ("Seguro", "Inseguro")
+            }
+
+            if "Invariante inválido" in _estados:
+                _concordancia = "Certificado inválido"
+
+            elif len(_conclusivos) > 1:
+                _concordancia = "Discordância"
+
+            elif "Inconclusivo" in _estados:
+                _concordancia = "Inconclusivo"
+
+            else:
+                _concordancia = "Concordância"
+
+            _concordancias.append({
+                "N": _N,
+                "Regeneração": "Sim" if _regenera else "Não",
+                "PDR": _estados[0],
+                "Interpolantes": _estados[1],
+                "Spacer": _estados[2],
+                "Verificação": _concordancia
+            })
+
+            if _concordancia != "Concordância":
+                _parar = True
+
+        # Termina a dimensão atual antes de decidir se avança.
+        if _parar:
+            break
+
+    mo.vstack([
+        mo.md(f"""
+    ### 5.5. Resultados experimentais
+
+    **Ambiente de execução**
+
+    - Sistema: {_platform.platform()}
+    - Python: {_platform.python_version()}
+    - Z3: {z3.get_version_string()}
+    - Marimo: {mo.__version__}
+    - Repetições: uma por algoritmo e instância.
+
+    **Resultados detalhados**
+    """),
+        mo.ui.table(_linhas, selection=None, page_size=18),
+
+        mo.md("#### Concordância entre os algoritmos"),
+
+        mo.ui.table(_concordancias, selection=None),
+
+        mo.md(
+            f"**Maior dimensão testada:** N={_N}.\n\n"
+            + (
+                "Foi atingido um critério de paragem experimental."
+                if _parar else
+                "Todas as dimensões planeadas foram testadas."
+            )
+        )
+    ])
+    return (resultados_comparacao,)
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ### 5.6. Discussão dos resultados
+
+    #### Tempos de execução
+
+    | N | Regeneração | PDR (s) | Interpolantes (s) | Spacer (s) |
+    |---:|---|---:|---:|---:|
+    | 2 | Não | 10,2730 | 0,7803 | 0,1434 |
+    | 2 | Sim | 13,3388 | 1,1777 | 0,2906 |
+    | 3 | Não | 52,8042 | 3,7347 | 0,4204 |
+    | 3 | Sim | 37,7673 | 2,2914 | 0,8752 |
+    | 4 | Não | 234,8110 | 169,3019 (unknown) | 2,1823 |
+    | 4 | Sim | 84,9071 | 4,7044 | 1,5137 |
+
+    O Spacer apresentou os menores tempos em todas as instâncias
+    testadas, tendo obtido resultados conclusivos em todos os casos.
+
+    O PDR apresentou tempos superiores e um crescimento significativo
+    do custo computacional com o aumento de N, apesar da simplificação
+    da tradução para LIA.
+
+    O algoritmo de interpolantes apresentou tempos inferiores aos do
+    PDR, mas não conseguiu concluir para N=4 sem regeneração.
+    Nesta instância realizou 10 iterações principais e 74 iterações
+    da rotina do majorante, atingindo o limite de iterações principais.
+
+    Os contadores dos algoritmos têm significados distintos:
+    frames e obrigações no PDR, iterações principais e do majorante
+    nos interpolantes, e profundidade e generalização indutiva
+    nas estatísticas do Spacer.
+
+    Por esse motivo, não são diretamente comparáveis entre algoritmos.
+
+    #### Dimensão dos invariantes
+
+    | N | PDR | Interpolantes | Spacer |
+    |---:|---:|---:|---:|
+    | 2 | 69 | 62 | 13 |
+    | 3 | 196 | 302 | 25 |
+    | 4 | 440 | — | 41 |
+
+    O Spacer produziu os invariantes sintaticamente mais compactos
+    nas instâncias estudadas, segundo a métrica de nós distintos da AST.
+
+    A dimensão dos invariantes do PDR aumentou com N. Nos interpolantes,
+    observou-se também um aumento entre N=2 e N=3.
+
+    Uma fórmula mais compacta não é necessariamente um invariante
+    mais forte. A dimensão sintática depende da representação
+    da fórmula e das simplificações aplicadas.
+
+    Todos os invariantes obtidos passaram na validação independente.
+
+    #### Concordância e limite experimental
+
+    Para N=2 e N=3, os três algoritmos concordaram entre si
+    e com a exploração exaustiva por BFS.
+
+    Para N=4, os três algoritmos detetaram a insegurança da variante
+    com regeneração. Na versão original, o PDR e o Spacer demonstraram
+    a segurança, enquanto os interpolantes devolveram unknown.
+
+    Este resultado não contradiz os restantes algoritmos:
+    significa apenas que não foi obtido um certificado dentro
+    dos limites estabelecidos.
+
+    Assim, N=3 é a maior dimensão para a qual foi confirmada
+    a concordância conclusiva dos três algoritmos em ambas as variantes.
+    N=4 foi a maior dimensão efetivamente testada.
+
+    Decidimos terminar a comparação nesta dimensão devido ao aumento
+    dos tempos de execução e ao resultado inconclusivo observado.
+
+    #### Limitações experimentais
+
+    Foi realizada apenas uma execução por algoritmo e instância.
+    Os tempos podem variar com os modelos encontrados pelo solver,
+    os lemas aprendidos e as condições de execução.
+
+    Embora o critério de medição seja uniforme, os algoritmos utilizam
+    representações e procedimentos internos diferentes.
+
+    Os limites internos também não são diretamente equivalentes.
+    Em particular, o limite de referência de 300 segundos não constitui
+    um timeout efetivo do PDR.
+
+    Os resultados permitem caracterizar o comportamento observado
+    nestas instâncias, mas não estabelecer uma classificação geral
+    de desempenho dos algoritmos.
+
+    *Discussão elaborada com auxílio da LLM (ChatGPT), a partir
+    dos resultados experimentais obtidos pelo grupo.*
+    """)
+
+
+@app.cell
+def _(mo, resultados_comparacao):
+    # Código gerado pela LLM (ChatGPT).
+    # Apresentação dos resultados já calculados.
+
+    mo.ui.table([
+        {
+            "N": _N,
+            "Regeneração": "Sim" if _regenera else "Não",
+            "(n,m)": f"({_r['n']},{_r['m']})",
+            "Resultado": _r["resultado"],
+            "Observação": _r["motivo"]
+        }
+        for (_N, _regenera, _algoritmo), _r
+        in resultados_comparacao.items()
+        if _algoritmo == "Interpolantes"
+    ], selection=None)
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ## 6. Conclusão
+
+    Neste trabalho estudámos a segurança de um protocolo de exclusão
+    mútua num anel com testemunho, através de diferentes métodos
+    de verificação formal.
+
+    | Alínea | Síntese dos resultados |
+    |---|---|
+    | 1 — SFOTS | Modelação proposicional parametrizada e validada através das regras operacionais e da BFS. |
+    | 2 — k-indução | Identificação de contraexemplos indutivos inacessíveis. Segurança demonstrada para N=2 por 5-indução com traços simples. |
+    | 3 — PDR e interpolantes | Demonstração da segurança para N=2 e N=3, com invariantes validados independentemente. |
+    | 4 — Regeneração | Deteção da insegurança e obtenção de traços de erro mínimos de cinco transições para N=2 e N=3. |
+    | 5 — Comparação | Simplificação da tradução para LIA e comparação experimental do PDR, dos interpolantes e do Spacer até N=4. |
+
+    Os resultados mostram que a k-indução aplicada diretamente
+    à propriedade de exclusão mútua pode ser insuficiente.
+    A descoberta automática de invariantes permite ultrapassar
+    esta limitação.
+
+    A variante com regeneração compromete a exclusão mútua,
+    como demonstrado pelos contraexemplos obtidos.
+
+    A comparação experimental evidenciou diferenças no custo
+    computacional e na dimensão dos invariantes encontrados.
+    O Spacer apresentou os melhores resultados nas instâncias
+    estudadas, sem que isso permita generalizar para outros sistemas.
+
+    A validação independente foi essencial para confirmar
+    a correção dos certificados e dos contraexemplos.
+
+    As conclusões de segurança referem-se às dimensões efetivamente
+    verificadas, não constituindo uma demonstração paramétrica
+    para todos os valores de N.
+
+    *Conclusão elaborada com auxílio da LLM (ChatGPT).*
+    """)
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ## 7. Reprodução dos resultados
+
+    ### Requisitos
+
+    - Python.
+    - Marimo.
+    - Z3-solver.
+
+    As restantes bibliotecas utilizadas pertencem à biblioteca
+    padrão do Python.
+
+    As versões do ambiente utilizado são apresentadas na secção 5.5,
+    juntamente com os resultados experimentais.
+
+    ### Execução
+
+    O código encontra-se disponível no repositório:
+
+    [LC-TP3.1](https://github.com/Tiago-M90/LC-TP3.1)
+
+    Após obter o repositório, instalar as dependências necessárias:
+
+        python -m pip install marimo z3-solver
+
+    Abrir o notebook:
+
+        python -m marimo edit anel_testemunho.py
+
+    As funções e os testes encontram-se organizados pelas cinco
+    alíneas do enunciado.
+
+    Para reproduzir a comparação experimental final, utilizar
+    o botão «Executar comparação dos três algoritmos».
+
+    Os parâmetros e critérios de medição encontram-se documentados
+    nas respetivas secções.
+
+    Os resultados históricos correspondem a etapas anteriores
+    do desenvolvimento, identificadas no relatório.
+
+    Os tempos, os contadores internos e a representação sintática
+    dos invariantes podem variar entre execuções, devendo manter-se
+    a validade dos certificados e a correção dos resultados
+    conclusivos.
+    """)
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ## 8. Utilização de ferramentas LLM
+
+    Na realização deste trabalho foi utilizado o ChatGPT como
+    ferramenta de apoio à formulação lógica, implementação,
+    validação e análise dos resultados.
+
+    O desenvolvimento decorreu através de um diálogo iterativo,
+    no qual o grupo analisou as propostas, tomou decisões
+    de implementação, executou os testes e comunicou os resultados
+    obtidos.
+
+    ### Identificação das contribuições
+
+    | Componente | Contribuição da LLM |
+    |---|---|
+    | SFOTS | Formulação e implementação de anel, preservar, clone e instanciar. |
+    | Validação operacional | Implementação de sucessores, estado_inicial, erro_estado, fixar_estado, verificar_equivalencia, BFS e respetivos testes. |
+    | k-indução | Implementação de k_inducao, apresentação dos contraexemplos e análise dos resultados. |
+    | Validação de invariantes | Implementação de e_invariante e respetivos testes. |
+    | PDR | Proposta e implementação de para_cfa, para_booleano e executar_pdr. |
+    | Interpolantes | Adaptação do algoritmo do docente em itp_mc, funções auxiliares e complementação do certificado. |
+    | BMC | Implementação de bmc, identificação das regras e validação dos traços. |
+    | Simplificação LIA | Proposta das representações A, B e C, testes de equivalência e integração da versão definitiva. |
+    | Spacer | Adaptação da interface da função do docente para recolha de estatísticas e implementação de executar_spacer. |
+    | Comparação experimental | Metodologia, medição, dimensão dos invariantes, tabelas e verificações de concordância. |
+    | Relatório | Apoio à redação das formulações, discussões, limitações e conclusão. |
+
+    ### Código reutilizado dos materiais do docente
+
+    As funções mbp, literais, conj e e_modelo, bem como as classes
+    CFA, Limite e PDR, foram reutilizadas de pdr_lia.py.
+
+    As funções free_vars e interpolate foram reutilizadas de
+    cap4_3_chc_exemplos.py.
+
+    O algoritmo de interpolantes foi adaptado de
+    cap4_1_mc_interpolantes.py.
+
+    A função spacer foi reutilizada de pdr_lia.py, com uma alteração
+    à interface para permitir a recolha de estatísticas.
+
+    Estas componentes encontram-se identificadas no código,
+    distinguindo o código original do docente das adaptações
+    realizadas com auxílio da LLM.
+
+    ### Contribuição do grupo
+
+    O grupo participou na seleção das estratégias, nas decisões
+    sobre a representação do sistema, na execução do notebook,
+    na validação dos resultados e na avaliação das alternativas
+    propostas.
+
+    Os resultados experimentais apresentados foram obtidos
+    através das execuções realizadas pelo grupo.
+
+    ### Diálogo com a LLM
+
+    - [Diálogo de desenvolvimento](INSERIR_LINK_PARTILHADO)
+    - [Diálogo de planeamento](INSERIR_LINK_PARTILHADO)
+
+    Os diálogos constituem código complementar ao trabalho,
+    de acordo com as orientações do docente.
+    """)
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ## 9. Referências
+
+    - Enunciado do Trabalho Prático 3 — Exercício 1:
+      Exclusão mútua num anel com testemunho.
+    - Lógica Computacional 2026/2027 — Trabalhos Práticos.
+    - Documento do docente sobre a utilização de ferramentas LLM.
+    - Materiais dos Capítulos 3 e 4 de Lógica Computacional.
+    - [Repositório da disciplina](https://github.com/jmvalenca/LC).
+    - [PDR e Spacer](https://github.com/jmvalenca/LC/blob/main/cap4/pdr_lia.py).
+    - [Model-checking com interpolantes](https://github.com/jmvalenca/LC/blob/main/cap4/cap4_1_mc_interpolantes.py).
+    - [Interpolantes e invariantes](https://github.com/jmvalenca/LC/blob/main/cap4/cap4_1_interpolantes_invariantes.py).
+    - [Cláusulas de Horn com restrições](https://github.com/jmvalenca/LC/blob/main/cap4/cap4_3_chc_exemplos.py).
+    """)
 
 
 if __name__ == "__main__":
