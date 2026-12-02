@@ -1,0 +1,22 @@
+# Ambiente virtual
+.venv/
+venv/
+env/
+
+# Caches Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+
+# Marimo (ficheiros de sessao e cache)
+__marimo__/
+.marimo/
+
+# Editor / SO
+.vscode/*
+!.vscode/settings.json
+.DS_Store
+Thumbs.db
