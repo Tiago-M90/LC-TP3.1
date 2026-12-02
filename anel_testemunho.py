@@ -697,6 +697,481 @@ def _(deque, erro_estado, estado_inicial, mo, sucessores):
             })
 
     mo.ui.table(_linhas, selection=None)
+    return (bfs,)
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ## 2. Verificação por k-indução
+
+    ### 2.1. Formulação matemática
+
+    Pretendemos verificar a propriedade de segurança $P(X)\equiv\neg E(X)$
+    através da k-indução.
+
+    Consideramos $k+1$ clones do vetor de estado, $X_0,\ldots,X_k$.
+
+    **Caso base**
+
+    Para cada $j=0,\ldots,k-1$, verificamos a insatisfazibilidade de:
+
+    $$
+    I(X_0)\land
+    \bigwedge_{i=0}^{j-1}T(X_i,X_{i+1})
+    \land E(X_j)
+    $$
+
+    O caso base verifica que não existem estados de erro acessíveis
+    em menos de $k$ transições.
+
+    **Passo indutivo**
+
+    Verificamos a insatisfazibilidade de:
+
+    $$
+    \left(
+    \bigwedge_{i=0}^{k-1}
+    \left(P(X_i)\land T(X_i,X_{i+1})\right)
+    \right)
+    \land E(X_k)
+    $$
+
+    Ao contrário do caso base, o passo indutivo não exige que $X_0$
+    seja um estado inicial ou acessível a partir de $I$.
+
+    **Traços simples**
+
+    Para evitar contraexemplos que repetem estados, acrescentamos ao
+    passo indutivo a condição:
+
+    $$
+    \bigwedge_{0\leq i<j\leq k}(X_i\neq X_j)
+    $$
+
+    Dois vetores são distintos quando pelo menos uma das suas
+    componentes é diferente.
+
+    A segurança fica demonstrada quando todas as consultas do caso base
+    e a consulta do passo indutivo devolvem `unsat`.
+
+    Se apenas o passo indutivo devolver `sat`, a prova falhou para esse
+    valor de k, mas isso não significa que o sistema seja inseguro.
+
+    *Formulação elaborada com auxílio da LLM (ChatGPT), seguindo a
+    metodologia do TP2 e o notebook
+    [cap3_inducao.py](https://github.com/jmvalenca/LC/blob/main/cap3/cap3_inducao.py)
+    do docente.*
+    """)
+
+
+@app.cell
+def _(Not, Or, clone, instanciar):
+    # Código gerado pela LLM (ChatGPT), seguindo a metodologia
+    # de cap3_inducao.py do docente.
+
+    import z3
+
+
+    def k_inducao(S, k):
+        """Verifica o caso base e o passo indutivo com traços simples."""
+
+        if k < 1:
+            raise ValueError("k deve ser pelo menos 1.")
+
+        X = [clone(S, f"X{i}") for i in range(k + 1)]
+
+        I = instanciar(S["I"], S["X"], X[0])
+
+        E = [
+            instanciar(S["E"], S["X"], x)
+            for x in X
+        ]
+
+        T = [
+            instanciar(
+                S["T"],
+                S["X"] + S["Xp"],
+                X[i] + X[i + 1]
+            )
+            for i in range(k)
+        ]
+
+        def extrair(modelo, estados):
+            return [
+                tuple(
+                    z3.is_true(modelo.eval(v, model_completion=True))
+                    for v in x
+                )
+                for x in estados
+            ]
+
+        # Caso base
+        base = z3.unsat
+        contraexemplo_base = None
+
+        for j in range(k):
+            solver = z3.Solver()
+            solver.add(I, *T[:j], E[j])
+            resultado = solver.check()
+
+            if resultado == z3.sat:
+                base = z3.sat
+                contraexemplo_base = extrair(solver.model(), X[:j + 1])
+                break
+
+            if resultado == z3.unknown:
+                base = z3.unknown
+
+        # Passo indutivo
+        solver = z3.Solver()
+
+        solver.add(
+            *T,
+            *[Not(E[i]) for i in range(k)],
+            E[k]
+        )
+
+        # Restrição de traços simples
+        for i in range(k + 1):
+            for j in range(i + 1, k + 1):
+                solver.add(Or([
+                    a != b for a, b in zip(X[i], X[j])
+                ]))
+
+        passo = solver.check()
+
+        contraexemplo = (
+            extrair(solver.model(), X)
+            if passo == z3.sat else None
+        )
+
+        return {
+            "base": str(base),
+            "passo": str(passo),
+            "contraexemplo_base": contraexemplo_base,
+            "contraexemplo": contraexemplo
+        }
+
+    return k_inducao, z3
+
+
+@app.cell
+def _(anel, bfs, k_inducao, mo):
+    # Código gerado pela LLM (ChatGPT).
+
+    def formatar_estado(estado, N):
+        """Representa cada processo pelo triplo (w, c, t)."""
+        return " ".join(
+            f"({int(estado[i])},{int(estado[N+i])},{int(estado[2*N+i])})"
+            for i in range(N)
+        )
+
+
+    _linhas = []
+    _tracos = []
+
+    for _N in (2, 3):
+        _S = anel(_N)
+        _visitados = bfs(_N)["visitados"]
+
+        for _k in range(1, 6):
+            _r = k_inducao(_S, _k)
+            _cex = _r["contraexemplo"]
+
+            _acessivel = None
+
+            if _cex is not None:
+                _acessivel = _cex[0] in _visitados
+
+                assert not _acessivel, "Contraexemplo indutivo acessível."
+
+                _tracos.append(
+                    f"**N = {_N}, k = {_k}**\n\n"
+                    + "\n\n".join(
+                        f"$X_{i}$: `{formatar_estado(e, _N)}`"
+                        for i, e in enumerate(_cex)
+                    )
+                )
+
+            if _r["base"] == "sat":
+                _resultado = "Inseguro"
+            elif _r["base"] == _r["passo"] == "unsat":
+                _resultado = "Provado"
+            else:
+                _resultado = "Inconclusivo"
+
+            _linhas.append({
+                "N": _N,
+                "k": _k,
+                "Caso base": _r["base"],
+                "Passo indutivo": _r["passo"],
+                "X0 acessível": (
+                    "—" if _acessivel is None
+                    else "Sim" if _acessivel else "Não"
+                ),
+                "Resultado": _resultado
+            })
+
+    mo.vstack([
+        mo.md("### 2.2. Resultados da k-indução"),
+        mo.ui.table(_linhas, selection=None),
+        mo.md("""
+    ### 2.3. Contraexemplos ao passo indutivo
+
+    Cada estado é apresentado através dos triplos (w, c, t)
+    dos processos, por ordem crescente do seu índice.
+
+    A BFS confirma que o primeiro estado de cada contraexemplo
+    indutivo encontrado não é acessível a partir de I.
+    """),
+        mo.md("\n\n---\n\n".join(_tracos))
+    ])
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ### 2.4. Discussão dos resultados
+
+    O passo indutivo considera estados que satisfazem a propriedade
+    de segurança, mesmo que não sejam acessíveis a partir do estado inicial.
+
+    No protocolo original, as regras de transição preservam conjuntamente
+    as seguintes propriedades:
+
+    - Existe exatamente um testemunho.
+    - Um processo na secção crítica possui o testemunho.
+    - Um processo não está simultaneamente à espera e na secção crítica.
+
+    Estas propriedades verificam-se no estado inicial e são preservadas
+    pelas quatro regras do protocolo.
+
+    Em particular, a entrada na secção crítica exige a posse do testemunho,
+    enquanto a saída e a passagem transferem o testemunho para o sucessor.
+
+    A propriedade P, por si só, não contém toda esta informação.
+    Assim, o passo indutivo pode considerar configurações incompatíveis
+    com o comportamento acessível do protocolo.
+
+    A exploração exaustiva por BFS permite confirmar a inacessibilidade
+    dos estados iniciais dos contraexemplos indutivos encontrados.
+
+    A utilização de traços simples reduz o espaço de pesquisa, mas não
+    elimina necessariamente todos os contraexemplos indutivos.
+
+    A demonstração de segurança por k-indução depende do valor de k
+    e da dimensão do sistema. Uma falha do passo indutivo não demonstra
+    a insegurança do protocolo.
+
+    As propriedades adicionais identificadas nesta discussão não foram
+    introduzidas no modelo nem utilizadas como hipóteses da k-indução.
+
+    *Implementação e análise desenvolvidas com auxílio da LLM (ChatGPT).*
+    """)
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    #### Resultados obtidos
+
+    Para $N=2$, o caso base devolveu `unsat` para todos os valores de k
+    testados. O passo indutivo devolveu `sat` para $k=1,\ldots,4$
+    e `unsat` para $k=5$, demonstrando a segurança por 5-indução
+    com traços simples.
+
+    Para $N=3$, o caso base devolveu igualmente `unsat`, mas o passo
+    indutivo devolveu `sat` para todos os valores de k entre 1 e 5.
+    Neste caso, a k-indução não conseguiu demonstrar a segurança.
+
+    A BFS confirmou que os estados iniciais de todos os contraexemplos
+    indutivos obtidos são inacessíveis.
+
+    Por exemplo, para $N=2$ e $k=1$, foi obtido o estado:
+
+    $$(0,1,0)\quad(1,0,1)$$
+
+    O processo 0 encontra-se na secção crítica sem possuir o testemunho,
+    enquanto o processo 1 está à espera e possui o testemunho.
+
+    O processo 1 pode executar a regra entrar, originando:
+
+    $$(0,1,0)\quad(0,1,1)$$
+
+    Embora exista apenas um testemunho, ambos os processos passam a estar
+    na secção crítica. O estado inicial deste contraexemplo é inacessível
+    porque, nas execuções do protocolo original, um processo na secção
+    crítica possui necessariamente o testemunho.
+
+    Os resultados motivam a utilização de algoritmos capazes de descobrir
+    automaticamente invariantes indutivos mais fortes do que P.
+    """)
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ## 3. Verificação de segurança
+
+    ### 3.1. Validação de invariantes indutivos
+
+    Um predicado J permite demonstrar a segurança do SFOTS quando satisfaz
+    três condições:
+
+    **Inicialização:** todos os estados iniciais satisfazem J.
+
+    $$I(X)\Rightarrow J(X)$$
+
+    **Preservação:** qualquer transição a partir de um estado que
+    satisfaz J conduz a outro estado que satisfaz J.
+
+    $$J(X)\land T(X,X')\Rightarrow J(X')$$
+
+    **Segurança:** nenhum estado que satisfaz J é um estado de erro.
+
+    $$J(X)\Rightarrow\neg E(X)$$
+
+    Estas condições são verificadas através de três consultas de
+    insatisfazibilidade:
+
+    $$I(X)\land\neg J(X)$$
+
+    $$J(X)\land T(X,X')\land\neg J(X')$$
+
+    $$J(X)\land E(X)$$
+
+    Se as três fórmulas forem insatisfazíveis, J constitui um invariante
+    indutivo que demonstra a segurança do sistema.
+
+    Esta validação é independente do algoritmo utilizado para obter
+    o invariante.
+    """)
+
+
+@app.cell
+def _(And, Not, instanciar, z3):
+    # Código gerado pela LLM (ChatGPT), seguindo as três
+    # condições de insatisfazibilidade exigidas pelo enunciado.
+
+    def e_invariante(S, inv):
+        """Verifica se inv é um invariante indutivo de segurança."""
+
+        invp = instanciar(inv, S["X"], S["Xp"])
+
+        condicoes = {
+            "Inicialização": And(S["I"], Not(inv)),
+            "Preservação": And(inv, S["T"], Not(invp)),
+            "Segurança": And(inv, S["E"])
+        }
+
+        valido = True
+
+        for nome, formula in condicoes.items():
+            solver = z3.Solver()
+            solver.add(formula)
+
+            resultado = solver.check()
+
+            if resultado != z3.unsat:
+                print(f"{nome}: {resultado}")
+                valido = False
+
+        return valido
+
+    return (e_invariante,)
+
+
+@app.cell
+def _(Not, Or, anel, bfs, e_invariante, fixar_estado, mo, z3):
+    # Código gerado pela LLM (ChatGPT).
+
+    _S = anel(2)
+
+    # Candidato que falha a inicialização.
+    assert not e_invariante(_S, z3.BoolVal(False))
+
+    # Candidato que falha a segurança.
+    assert not e_invariante(_S, z3.BoolVal(True))
+
+    # A propriedade de segurança não é 1-indutiva.
+    assert not e_invariante(_S, Not(_S["E"]))
+
+    # O conjunto exato dos estados acessíveis constitui
+    # um invariante indutivo de segurança neste sistema.
+    _inv_bfs = Or([
+        fixar_estado(_S["X"], _estado)
+        for _estado in bfs(2)["visitados"]
+    ])
+
+    assert e_invariante(_S, _inv_bfs)
+
+    mo.md("**Testes do validador de invariantes: OK**")
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ### 3.2. Property Directed Reachability (PDR)
+
+    Utilizamos a implementação do PDR disponibilizada pelo docente em
+    [pdr_lia.py](https://github.com/jmvalenca/LC/blob/33f815158e936e97193b447fbdff691174d8e302/cap4/pdr_lia.py).
+
+    O algoritmo procura automaticamente um invariante indutivo através
+    da construção de frames, do bloqueio de estados, da generalização
+    de lemas e da sua propagação até atingir um ponto fixo.
+
+    Como esta implementação trabalha com aritmética linear inteira
+    (LIA), traduzimos cada variável booleana $v$ para uma variável
+    inteira $\widehat v$, com a seguinte correspondência:
+
+    $$v\longmapsto(\widehat v=1)$$
+
+    Restringimos o domínio das variáveis inteiras através de:
+
+    $$
+    D(\widehat X)\equiv
+    \bigwedge_{\widehat v\in\widehat X}(0\leq\widehat v\leq1)
+    $$
+
+    O CFA possui três locais e três ramos:
+
+    | Ramo | Finalidade |
+    |---|---|
+    | system → do | Inicialização do sistema |
+    | do → do | Execução das transições do protocolo |
+    | do → error | Deteção de um estado de erro |
+
+    As relações associadas aos ramos são:
+
+    $$
+    \tau_{\mathrm{system,do}}=
+    \widehat I(\widehat X')\land D(\widehat X')
+    $$
+
+    $$
+    \tau_{\mathrm{do,do}}=
+    D(\widehat X)\land
+    \widehat T(\widehat X,\widehat X')\land
+    D(\widehat X')
+    $$
+
+    $$
+    \tau_{\mathrm{do,error}}=
+    D(\widehat X)\land\widehat E(\widehat X)
+    \land(\widehat X'=\widehat X)\land D(\widehat X')
+    $$
+
+    A tradução é efetuada diretamente sobre as fórmulas do SFOTS,
+    sem acrescentar invariantes ou alterar as regras do protocolo.
+
+    O algoritmo original do docente é reutilizado sem alterações,
+    excluindo apenas as componentes de demonstração e interface
+    que não são necessárias neste trabalho.
+
+    A tradução, a integração e a validação foram desenvolvidas
+    com auxílio da LLM (ChatGPT).
+    """)
 
 
 if __name__ == "__main__":
