@@ -212,11 +212,9 @@ def _(mo):
 def _():
     # Importações propostas pela LLM (ChatGPT).
 
-    import marimo as mo
-
     from z3 import Bool, And, Or, Not, substitute
 
-    return And, Bool, Not, Or, mo, substitute
+    return And, Bool, Not, Or, substitute
 
 
 @app.cell
@@ -247,7 +245,7 @@ def _(And, Bool, substitute):
 
         return substitute(formula, *zip(origem, destino))
 
-    return (preservar,)
+    return clone, instanciar, preservar
 
 
 @app.cell
@@ -480,6 +478,7 @@ def _(And, Not):
                 })
 
     return (
+        deque,
         erro_estado,
         estado_inicial,
         fixar_estado,
@@ -559,6 +558,145 @@ def _(
         )
 
     mo.md("**Validação do estado inicial, erro e transições: OK**")
+
+
+@app.cell
+def _(
+    And,
+    Or,
+    anel,
+    clone,
+    estado_inicial,
+    fixar_estado,
+    instanciar,
+    mo,
+    sucessores,
+    verificar_equivalencia,
+):
+    # Código gerado pela LLM (ChatGPT).
+
+    _S = anel(2)
+    _X0 = clone(_S, "X0")
+    _X1 = clone(_S, "X1")
+
+    # Dimensão e distinção dos vetores
+    assert len(_X0) == len(_X1) == len(_S["X"])
+
+    _variaveis = _S["X"] + _S["Xp"] + _X0 + _X1
+    assert len(set(_variaveis)) == len(_variaveis)
+
+    assert all(
+        a.eq(b) for a, b in zip(_X0, clone(_S, "X0"))
+    )
+
+    # Instanciação dos predicados e da relação de transição
+    _I0 = instanciar(_S["I"], _S["X"], _X0)
+    _E0 = instanciar(_S["E"], _S["X"], _X0)
+
+    _T01 = instanciar(
+        _S["T"],
+        _S["X"] + _S["Xp"],
+        _X0 + _X1
+    )
+
+    _inicial = estado_inicial(2)
+    _A = fixar_estado(_X0, _inicial)
+
+    verificar_equivalencia(_I0, _A, "Instanciação de I")
+
+    verificar_equivalencia(
+        _E0, And(_X0[2], _X0[3]), "Instanciação de E"
+    )
+
+    # Sucessores do estado inicial nos novos vetores
+    _B = Or([
+        fixar_estado(_X1, _seguinte)
+        for _, _, _seguinte in sucessores(_inicial, 2)
+    ])
+
+    verificar_equivalencia(
+        And(_A, _T01),
+        And(_A, _B),
+        "Instanciação de T"
+    )
+
+    mo.md("**Validação dos clones e da instanciação: OK**")
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ### 1.4. Exploração independente por BFS
+
+    Para pequenos valores de N, podemos determinar exatamente o conjunto
+    dos estados acessíveis através de uma pesquisa em largura (BFS).
+
+    Partindo do estado inicial, são exploradas todas as transições permitidas
+    pelas regras operacionais, evitando visitar novamente estados já encontrados.
+
+    O sistema é seguro se nenhum dos estados acessíveis satisfizer o
+    predicado de erro.
+
+    Como a BFS explora os estados por distância crescente ao estado inicial,
+    permite também determinar o comprimento mínimo de um traço de erro.
+
+    Esta exploração serve de referência independente para os algoritmos de
+    verificação utilizados nas alíneas seguintes.
+
+    A abordagem é adequada para pequenas instâncias, mas apresenta limitações
+    de escala devido ao crescimento exponencial do espaço de estados,
+    cuja dimensão máxima é $2^{3N}$.
+    """)
+
+
+@app.cell
+def _(deque, erro_estado, estado_inicial, mo, sucessores):
+    # Código gerado pela LLM (ChatGPT).
+
+    def bfs(N, regenera=False):
+        """Explora todos os estados acessíveis do protocolo."""
+        inicial = estado_inicial(N)
+        dist = {inicial: 0}
+        fila = deque([inicial])
+
+        while fila:
+            atual = fila.popleft()
+
+            for _, _, seguinte in sucessores(atual, N, regenera):
+                if seguinte not in dist:
+                    dist[seguinte] = dist[atual] + 1
+                    fila.append(seguinte)
+
+        erros = {
+            estado for estado in dist
+            if erro_estado(estado, N)
+        }
+
+        return {
+            "visitados": set(dist),
+            "erros": erros,
+            "distancia_erro": min(
+                (dist[e] for e in erros), default=None
+            )
+        }
+
+
+    _linhas = []
+
+    for _N in (2, 3):
+        for _regenera in (False, True):
+            _r = bfs(_N, _regenera)
+
+            _linhas.append({
+                "N": _N,
+                "Regeneração": "Sim" if _regenera else "Não",
+                "Estados acessíveis": len(_r["visitados"]),
+                "Estados de erro": len(_r["erros"]),
+                "Distância mínima ao erro": _r["distancia_erro"],
+                "Resultado": "Inseguro" if _r["erros"] else "Seguro"
+            })
+
+    mo.ui.table(_linhas, selection=None)
 
 
 if __name__ == "__main__":
